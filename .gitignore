@@ -1,0 +1,20 @@
+# Python / Backend
+__pycache__/
+*.py[cod]
+venv/
+.env
+*.db
+*.sqlite
+*.sqlite3
+server/uploads/
+
+# Android / Keystores (NEVER commit signing keys)
+*.jks
+*.keystore
+mobile/android/.gradle/
+mobile/android/app/build/
+mobile/android/local.properties
+
+# OS / Editor
+.DS_Store
+Thumbs.db

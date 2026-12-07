@@ -1,0 +1,19 @@
+[Unit]
+Description=TernaryMessanger Post-Quantum E2EE Blind Relay Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/var/www/tm.polygonal.in
+ExecStart=/var/www/tm.polygonal.in/venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8095
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+# Security hardening
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

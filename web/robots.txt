@@ -1,0 +1,9 @@
+User-agent: *
+Disallow: /static/
+Disallow: /admin
+Disallow: /api/
+Disallow: /ws
+Disallow: /*.js$
+Disallow: /*.wasm$
+Disallow: /*.zip$
+Disallow: /*.enc$
