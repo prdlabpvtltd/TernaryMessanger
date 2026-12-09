@@ -1220,10 +1220,14 @@ html:not(.admin-page), body:not(.admin-body) {
     transform: translateX(0) !important;
   }
 
-  /* Close button on drawer header */
+  /* Close button hidden since hamburger menu & backdrop tap handle drawer */
   .btn-drawer-close {
-    display: flex !important;
-    color: #ef4444 !important;
+    display: none !important;
+  }
+
+  .sidebar-actions {
+    flex-direction: column !important;
+    gap: 6px !important;
   }
 
   /* Chat Main View takes 100% MAXIMUM SPACE */

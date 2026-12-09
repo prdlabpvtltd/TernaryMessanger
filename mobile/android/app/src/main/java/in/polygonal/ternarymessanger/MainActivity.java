@@ -33,6 +33,7 @@ public class MainActivity extends Activity {
 
     private WebView mWebView;
     private ValueCallback<Uri[]> mFilePathCallback;
+    private String mPendingSharedText = null;
 
     @Override
     @SuppressLint("SetJavaScriptEnabled")
@@ -46,6 +47,8 @@ public class MainActivity extends Activity {
         window.setNavigationBarColor(0xFF111827);
 
         requestRuntimePermissions();
+        startBackgroundRelayService();
+        handleShareIntent(getIntent());
 
         mWebView = new WebView(this);
         setContentView(mWebView);
@@ -70,6 +73,19 @@ public class MainActivity extends Activity {
                     return true;
                 }
                 return false;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (mPendingSharedText != null && url != null && url.startsWith("https://tm.polygonal.in")) {
+                    String escaped = mPendingSharedText.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n");
+                    mWebView.evaluateJavascript(
+                        "(function(){ var el = document.getElementById('message-input'); if(el){ el.value = '" + escaped + "'; el.focus(); } })();",
+                        null
+                    );
+                    mPendingSharedText = null;
+                }
             }
         });
 
@@ -129,6 +145,49 @@ public class MainActivity extends Activity {
         });
 
         mWebView.loadUrl(TARGET_URL);
+    }
+
+    private void startBackgroundRelayService() {
+        Intent serviceIntent = new Intent(this, TmBackgroundService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent);
+        } else {
+            startService(serviceIntent);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShareIntent(intent);
+        if (mPendingSharedText != null && mWebView != null) {
+            String escaped = mPendingSharedText.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n");
+            mWebView.evaluateJavascript(
+                "(function(){ var el = document.getElementById('message-input'); if(el){ el.value = '" + escaped + "'; el.focus(); } })();",
+                null
+            );
+            mPendingSharedText = null;
+        }
+    }
+
+    private void handleShareIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
+            return;
+        }
+        String type = intent.getType();
+        if ("text/plain".equals(type)) {
+            String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (sharedText != null && !sharedText.isEmpty()) {
+                mPendingSharedText = sharedText;
+                Toast.makeText(this, "Shared text ready in TernaryMessanger", Toast.LENGTH_SHORT).show();
+            }
+        } else {
+            Uri sharedUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (sharedUri != null) {
+                Toast.makeText(this, "Select a chat and tap attach to send shared file", Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     private void requestRuntimePermissions() {

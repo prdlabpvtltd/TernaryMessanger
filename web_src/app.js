@@ -525,6 +525,21 @@ async function handleIncomingEvent(data) {
             }
         } catch (e) {
             console.error("[TM] Failed to decrypt incoming PQC message:", e);
+            const errObj = {
+                msg_id: data.msg_id,
+                sender: data.sender,
+                text: "⚠️ [Encrypted message could not be decrypted — key mismatch. Refresh contacts or re-login on original device.]",
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                status: "read",
+                is_incoming: true,
+            };
+            saveMessage(data.sender, errObj);
+            if (activeChatType === "direct" && activeRecipient === data.sender) {
+                renderMessageBubble(errObj);
+                scrollToBottom();
+            } else {
+                updateContactBadge(data.sender, "⚠️ Key mismatch");
+            }
         }
     } else if (data.type === "group_message") {
         try {

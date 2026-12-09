@@ -71,14 +71,97 @@ static inline int16_t csubq(int32_t a) {
     return r;
 }
 
-static inline uint64_t xorshift64(uint64_t &state) {
-    uint64_t x = state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    state = x;
-    return x;
+// Compact NIST FIPS 202 Keccak-f[1600] / SHAKE-128 & SHAKE-256 (zero external deps)
+static const uint64_t KECCAK_RC[24] = {
+    0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
+    0x000000000000808bULL, 0x0000000080000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL,
+    0x000000000000008aULL, 0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
+    0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL, 0x8000000000008003ULL,
+    0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800aULL, 0x800000008000000aULL,
+    0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL
+};
+static const int KECCAK_RHO[24] = {
+    1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44
+};
+static const int KECCAK_PILANE[24] = {
+    10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1
+};
+
+static inline uint64_t rotl64(uint64_t x, int n) {
+    return (x << n) | (x >> (64 - n));
 }
+
+static void keccak_f1600(uint64_t st[25]) {
+    for (int r = 0; r < 24; ++r) {
+        uint64_t bc[5], t;
+        for (int i = 0; i < 5; ++i) bc[i] = st[i] ^ st[i+5] ^ st[i+10] ^ st[i+15] ^ st[i+20];
+        for (int i = 0; i < 5; ++i) {
+            t = bc[(i+4)%5] ^ rotl64(bc[(i+1)%5], 1);
+            for (int j = 0; j < 25; j += 5) st[j+i] ^= t;
+        }
+        t = st[1];
+        for (int i = 0; i < 24; ++i) {
+            int j = KECCAK_PILANE[i];
+            bc[0] = st[j];
+            st[j] = rotl64(t, KECCAK_RHO[i]);
+            t = bc[0];
+        }
+        for (int j = 0; j < 25; j += 5) {
+            for (int i = 0; i < 5; ++i) bc[i] = st[j+i];
+            for (int i = 0; i < 5; ++i) st[j+i] ^= (~bc[(i+1)%5]) & bc[(i+2)%5];
+        }
+        st[0] ^= KECCAK_RC[r];
+    }
+}
+
+struct ShakeCtx {
+    uint64_t st[25];
+    uint32_t rate;
+    uint32_t pos;
+    bool squeezing;
+
+    void init(uint32_t rate_bytes) {
+        for (int i = 0; i < 25; ++i) st[i] = 0;
+        rate = rate_bytes;
+        pos = 0;
+        squeezing = false;
+    }
+
+    void absorb(const uint8_t* data, uint32_t len) {
+        for (uint32_t i = 0; i < len; ++i) {
+            ((uint8_t*)st)[pos++] ^= data[i];
+            if (pos == rate) {
+                keccak_f1600(st);
+                pos = 0;
+            }
+        }
+    }
+
+    void finalize() {
+        ((uint8_t*)st)[pos] ^= 0x1F;
+        ((uint8_t*)st)[rate - 1] ^= 0x80;
+        keccak_f1600(st);
+        pos = 0;
+        squeezing = true;
+    }
+
+    void squeeze(uint8_t* out, uint32_t len) {
+        if (!squeezing) finalize();
+        for (uint32_t i = 0; i < len; ++i) {
+            if (pos == rate) {
+                keccak_f1600(st);
+                pos = 0;
+            }
+            out[i] = ((uint8_t*)st)[pos++];
+        }
+    }
+
+    uint64_t next_u64() {
+        uint64_t v = 0;
+        squeeze((uint8_t*)&v, 8);
+        return v;
+    }
+};
 
 static inline void tvft_decompose_p3(int16_t w, int8_t T[TS_PLANES]) {
     int16_t val = (int16_t)(w + 13);
@@ -177,9 +260,9 @@ static void tvft_poly_mul_mobius192(PolyRq &r, const PolyRq &a, const TvftCompac
     }
 }
 
-static void sample_cbd2_poly(PolyRq &r, uint64_t &prng) {
+static void sample_cbd2_poly(PolyRq &r, ShakeCtx &xof) {
     for (int i = 0; i < TS_N; i += 16) {
-        uint64_t rnd = xorshift64(prng);
+        uint64_t rnd = xof.next_u64();
         for (int j = 0; j < 16; ++j) {
             uint8_t bits = (uint8_t)((rnd >> (j * 4)) & 0xF);
             int16_t a = (int16_t)((bits & 1) + ((bits >> 1) & 1));
@@ -187,13 +270,6 @@ static void sample_cbd2_poly(PolyRq &r, uint64_t &prng) {
             r.coeffs[i + j] = a - b;
         }
     }
-}
-
-static uint32_t fnv1a_hash32(const uint8_t msg[32], const PolyRq &pk_b0) {
-    uint32_t h = 2166136261U;
-    for (int i = 0; i < 32; ++i) { h ^= msg[i]; h *= 16777619U; }
-    for (int i = 0; i < 16; ++i) { h ^= (uint16_t)(pk_b0.coeffs[i]); h *= 16777619U; }
-    return h;
 }
 
 // Fixed memory arena for WASM execution
@@ -225,15 +301,37 @@ WASM_EXPORT int ts_wasm_ct_bytes() {
 
 WASM_EXPORT void ts_wasm_keygen(void* ctx_out, uint64_t seed) {
     auto *ctx = (MlKemCtx<3>*)ctx_out;
-    uint64_t prng = seed ? seed : 0x123456789ABCDEF0ULL;
+    uint64_t s_in = seed ? seed : 0x5453324B4559474EULL;
     PolyRq e[3], tmp;
-    for (int i = 0; i < 32; ++i) ctx->z_implicit[i] = (uint8_t)(xorshift64(prng) & 0xFF);
+
+    // Independent SHAKE-256 stream for z_implicit
+    ShakeCtx xof_z;
+    uint8_t dom_z = 0x01;
+    xof_z.init(136);
+    xof_z.absorb((const uint8_t*)&s_in, 8);
+    xof_z.absorb(&dom_z, 1);
+    xof_z.squeeze(ctx->z_implicit, 32);
+
+    // Independent SHAKE-128 stream for public matrix A
+    ShakeCtx xof_a;
+    uint8_t dom_a = 0x02;
+    xof_a.init(168);
+    xof_a.absorb((const uint8_t*)&s_in, 8);
+    xof_a.absorb(&dom_a, 1);
+
+    // Independent SHAKE-256 stream for secret s and error e
+    ShakeCtx xof_se;
+    uint8_t dom_se = 0x03;
+    xof_se.init(136);
+    xof_se.absorb((const uint8_t*)&s_in, 8);
+    xof_se.absorb(&dom_se, 1);
+
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j)
             for (int c = 0; c < TS_N; ++c)
-                ctx->A[i][j].coeffs[c] = (int16_t)(xorshift64(prng) % TS_Q);
-        sample_cbd2_poly(ctx->s[i], prng);
-        sample_cbd2_poly(e[i], prng);
+                ctx->A[i][j].coeffs[c] = (int16_t)(xof_a.next_u64() % TS_Q);
+        sample_cbd2_poly(ctx->s[i], xof_se);
+        sample_cbd2_poly(e[i], xof_se);
         tvft_pack_compact192(ctx->s[i], ctx->s_mobius[i]);
     }
     for (int i = 0; i < 3; ++i) {
@@ -249,17 +347,24 @@ WASM_EXPORT void ts_wasm_keygen(void* ctx_out, uint64_t seed) {
 WASM_EXPORT void ts_wasm_encaps(void* ct_out, uint8_t ss_out[32], const uint8_t msg[32], const void* ctx_in) {
     auto *ct = (MlKemCt<3>*)ct_out;
     auto *ctx = (const MlKemCtx<3>*)ctx_in;
-    uint32_t tag = fnv1a_hash32(msg, ctx->b[0]);
-    uint64_t coin_prng = (((uint64_t)tag) << 32) ^ 0x5456465450514332ULL;
+
+    // Derive shared_secret and ephemeral coins via SHAKE-256(msg || pk.b)
+    ShakeCtx xof;
+    xof.init(136);
+    xof.absorb(msg, 32);
+    for (int i = 0; i < 3; ++i) {
+        xof.absorb((const uint8_t*)ctx->b[i].coeffs, TS_N * 2);
+    }
+    xof.squeeze(ss_out, 32);
 
     PolyRq r_eph[3], e1[3], e2, tmp;
     TvftCompact192 r_mob[3];
     for (int i = 0; i < 3; ++i) {
-        sample_cbd2_poly(r_eph[i], coin_prng);
-        sample_cbd2_poly(e1[i], coin_prng);
+        sample_cbd2_poly(r_eph[i], xof);
+        sample_cbd2_poly(e1[i], xof);
         tvft_pack_compact192(r_eph[i], r_mob[i]);
     }
-    sample_cbd2_poly(e2, coin_prng);
+    sample_cbd2_poly(e2, xof);
 
     for (int i = 0; i < 3; ++i) {
         ct->u[i] = e1[i];
@@ -278,8 +383,8 @@ WASM_EXPORT void ts_wasm_encaps(void* ct_out, uint8_t ss_out[32], const uint8_t 
         for (int c = 0; c < TS_N; ++c)
             ct->v.coeffs[c] = csubq(ct->v.coeffs[c] + tmp.coeffs[c]);
     }
-    ct->kh_tag = tag;
-    for (int i = 0; i < 32; ++i) ss_out[i] = (uint8_t)(msg[i] ^ (tag >> ((i & 3) * 8)));
+    // Never expose ephemeral seed or tag in ciphertext
+    ct->kh_tag = 0;
 }
 
 WASM_EXPORT void ts_wasm_decaps(uint8_t ss_out[32], const void* ct_in, const void* ctx_in) {
